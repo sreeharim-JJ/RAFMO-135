@@ -1,0 +1,25 @@
+<suitelet scriptid="customscript_jj_sl_qa_details">
+  <description></description>
+  <isinactive>F</isinactive>
+  <name>JJ SL QA DETAILS</name>
+  <notifyadmins>F</notifyadmins>
+  <notifyemails></notifyemails>
+  <notifyowner>T</notifyowner>
+  <notifyuser>F</notifyuser>
+  <scriptfile>[/SuiteScripts/Jobin and Jismi IT Services LLP/RAFMO-135 Quality Approval, Recheck and Inventory Processing Automation/jj_sl_qa_detail.js]</scriptfile>
+  <scriptdeployments>
+    <scriptdeployment scriptid="customdeploy_jj_sl_qa_details">
+      <allemployees>T</allemployees>
+      <allpartners>F</allpartners>
+      <allroles>T</allroles>
+      <audslctrole></audslctrole>
+      <eventtype></eventtype>
+      <isdeployed>T</isdeployed>
+      <isonline>F</isonline>
+      <loglevel>DEBUG</loglevel>
+      <runasrole>ADMINISTRATOR</runasrole>
+      <status>RELEASED</status>
+      <title>JJ SL QA DETAILS</title>
+    </scriptdeployment>
+  </scriptdeployments>
+</suitelet>
