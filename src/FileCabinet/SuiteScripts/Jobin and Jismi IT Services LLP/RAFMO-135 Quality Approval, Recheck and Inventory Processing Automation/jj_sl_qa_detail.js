@@ -2,15 +2,44 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  * @NModuleScope SameAccount
+  * 
+ * *********************************************************************************************************************************
  *
- * QA Approved
- * Lists QC Detail records (customrecord_jj_irqa_qcd) for QA with Vendor, PO, IR, Item, Lot No,
- * Verifier and the Approved / Conditionally Approved / Reject quantities.
- *   - Filters: Vendor, PO, IR, Item, Lot No, Verifier.
- *   - Approve button: every selected row gets QA Completed (custrecord_jj_qa_completed) checked.
- *   - Recheck button: every selected row gets Recheck (custrecord_jj_qcd_recheck) checked.
+ * Rafmoh Bullion NS IN
  *
- * Deploy together with jj_cs_qa_approval.js (same File Cabinet folder).
+ * RAFMO-135 : QA Suitelet – Quality Approval, Recheck and Inventory Processing Automation
+ *
+ * *********************************************************************************************************************************
+ *
+ * Author : Jobin and Jismi
+ *
+ * Date Created : 7-December-2026
+ *
+ * COPYRIGHT © 2026 Jobin & Jismi IT Services LLP.
+ * All rights reserved. This script is a proprietary product of Jobin & Jismi IT Services LLP and is protected by copyright
+ * law and international treaties. Unauthorized reproduction or distribution of this script, or any portion of it,
+ * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
+ *
+ * Description :  * Suitelet for QA approval of QC Detail records (customrecord_jj_irqa_qcd). GET: lists the QC-completed QC Details,
+ *               filtered by the header filters (Vendor, PO, IR, Item, Lot No, Verifier), with a Select column and
+ *               Approve / Recheck buttons. POST: processes the ticked rows (row numbers sent by the client script in a hidden
+ *               field) and redirects back to the list with the result parameters (action, updated, skipped, failed, error).
+ *               Approve: skips a row that is not QC completed, already has Recheck or QA Completed ticked, or has no
+ *               approved / conditionally approved / rejected quantity. Otherwise it takes the item from the QC Detail (or from
+ *               the Item Receipt when it has exactly one item) and picks the bins from the Inspection Location of the IR-QA
+ *               Core: Diamond (28) uses QC 7 -> Bagging 10 / Rejection 9, Finding (106) uses QC 13 -> Bagging 16 / Rejection
+ *               15; any other location fails the row. It ticks Recheck when the rejected quantity is above 0, checks the
+ *               stock in the QC bin, creates one Bin Transfer (approved + conditionally approved to Bagging, rejected to
+ *               Rejection) and sets the QC Detail's approved / conditionally approved / reject percentages of its own qty.
+ *               The parent QC record is not changed on Approve. Recheck: skips a row that already has Recheck ticked,
+ *               otherwise ticks Recheck on the QC Detail and, on the parent QC record, reduces Verified by the QC Detail qty,
+ *               adds the qty to To Be Verified, reduces Fin Approved / Fin Part Approved / Fin Rejected by the QC Detail's
+ *               approved / conditionally approved / reject, and recalculates the three QC percentages of the QC qty. No Bin
+ *               Transfer is created on Recheck.
+ * REVISION HISTORY :
+ *
+ * @version 1.0 RAFMO-135 : 7-December-2026 : Created the initial build by JJ0494
+ * *********************************************************************************************************************************
  */
 define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 'N/url', 'N/log'],
     (serverWidget, search, record, redirect, runtime, url, log) => {
@@ -43,12 +72,11 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
         const FLD_IRQA_LOC = 'custrecord_jj_irqa_loc';              // IR-QA Core Inspection Location
         const FLD_QCD_LOC = FLD_QCD_IRQA + '.' + FLD_IRQA_LOC;      // joined lookup: QC Detail -> IR-QA Core location
 
-        // Parent QC record. Each QC Detail points to it, and its totals are the sum over ALL of its QC Details:
-        //   Approved = sum of QC Detail Approved
-        //   Conditionally Approved = sum of QC Detail Conditionally Approved
-        //   Rejected = sum of QC Detail Reject
-        //   Verified = sum of QC Detail Qty (custrecord_jj_qcd_qty)
-        //   To Be Verified = QC Qty (custrecord_jj_qc_qty) - Verified
+        // Parent QC record. It is only changed by Recheck, never by Approve.
+        // Recheck of a QC Detail:
+        //   Verified - QC Detail Qty (custrecord_jj_qcd_qty), To Be Verified + QC Detail Qty
+        //   Fin Approved / Fin Part Approved / Fin Rejected - the QC Detail's Approved / Conditionally Approved / Reject
+        //   (all applied to the value already on the QC record)
         const FLD_QCD_PARENT = 'custrecord_jj_qcd_parent';          // QC Detail -> parent QC record
         const PARENT_TYPE = 'customrecord_jj_irqa_qc';              // parent QC record type
         const FLD_P_APPROVED = 'custrecord_jj_qc_fin_appr';
@@ -58,7 +86,7 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
         const FLD_P_TOBE_VERIFIED = 'custrecord_jj_qc_tobe_verified';
         const FLD_P_QTY = 'custrecord_jj_qc_qty';
         const FLD_QCD_QTY = 'custrecord_jj_qcd_qty';
-        // Percentage fields: QC = fin_appr / fin_part_approved / fin_rej of QC Qty,
+        // Percentage fields: QC = fin approved / fin part approved / fin rejected of QC Qty,
         // QC Detail = approved / conditionally approved / reject of QC Detail Qty
         const FLD_P_APPROVED_PERC = 'custrecord_jj_qc_approved_perc';
         const FLD_P_COND_PERC = 'custrecord_jj_qc_cond_approve_perc';
@@ -383,53 +411,32 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
             return ids.length === 1 ? ids[0] : '';
         };
 
-        // Parent QC totals = sum over all of its QC Details
-        const updateQcTotals = (parentId) => {
-            const sumOf = (result, fieldId) =>
-                toQty(result.getValue({ name: fieldId, summary: search.Summary.SUM }));
-
-            let approved = 0;
-            let cond = 0;
-            let reject = 0;
-            let verified = 0;
-
-            search.create({
-                type: QCD_TYPE,
-                filters: [[FLD_QCD_PARENT, 'anyof', parentId], 'AND', ['isinactive', 'is', 'F']],
-                columns: [
-                    search.createColumn({ name: FLD_APPROVED, summary: search.Summary.SUM }),
-                    search.createColumn({ name: FLD_COND_APPROVED, summary: search.Summary.SUM }),
-                    search.createColumn({ name: FLD_REJECT, summary: search.Summary.SUM }),
-                    search.createColumn({ name: FLD_QCD_QTY, summary: search.Summary.SUM })
-                ]
-            }).run().each((result) => {
-                approved = sumOf(result, FLD_APPROVED);
-                cond = sumOf(result, FLD_COND_APPROVED);
-                reject = sumOf(result, FLD_REJECT);
-                verified = sumOf(result, FLD_QCD_QTY);
-                return false;
+        // Recheck: verified is reduced and to be verified is increased by the QC Detail's qty, and the QC's
+        // approved / conditionally approved / rejected are reduced by the QC Detail's own approved /
+        // conditionally approved / reject, on top of the values already on the QC record
+        const reduceQcOnRecheck = (parentId, qty, approvedQty, condQty, rejectQty) => {
+            const parent = search.lookupFields({
+                type: PARENT_TYPE,
+                id: parentId,
+                columns: [FLD_P_QTY, FLD_P_VERIFIED, FLD_P_TOBE_VERIFIED, FLD_P_APPROVED, FLD_P_COND_APPROVED, FLD_P_REJECT]
             });
-
-            const parent = search.lookupFields({ type: PARENT_TYPE, id: parentId, columns: [FLD_P_QTY] });
-            const qcQty = toQty(parent[FLD_P_QTY]);
-
             const values = {};
-            values[FLD_P_APPROVED] = approved;
-            values[FLD_P_COND_APPROVED] = cond;
-            values[FLD_P_REJECT] = reject;
-            values[FLD_P_VERIFIED] = verified;
-            values[FLD_P_TOBE_VERIFIED] = qcQty - verified;
-            values[FLD_P_APPROVED_PERC] = toPerc(approved, qcQty);
-            values[FLD_P_COND_PERC] = toPerc(cond, qcQty);
-            values[FLD_P_REJECT_PERC] = toPerc(reject, qcQty);
-
+            values[FLD_P_VERIFIED] = toQty(parent[FLD_P_VERIFIED]) - qty;
+            values[FLD_P_TOBE_VERIFIED] = toQty(parent[FLD_P_TOBE_VERIFIED]) + qty;
+            values[FLD_P_APPROVED] = toQty(parent[FLD_P_APPROVED]) - approvedQty;
+            values[FLD_P_COND_APPROVED] = toQty(parent[FLD_P_COND_APPROVED]) - condQty;
+            values[FLD_P_REJECT] = toQty(parent[FLD_P_REJECT]) - rejectQty;
+            const qcQty = toQty(parent[FLD_P_QTY]);
+            values[FLD_P_APPROVED_PERC] = toPerc(values[FLD_P_APPROVED], qcQty);
+            values[FLD_P_COND_PERC] = toPerc(values[FLD_P_COND_APPROVED], qcQty);
+            values[FLD_P_REJECT_PERC] = toPerc(values[FLD_P_REJECT], qcQty);
             record.submitFields({
                 type: PARENT_TYPE,
                 id: parentId,
                 values: values,
                 options: { enableSourcing: false, ignoreMandatoryFields: true }
             });
-            log.debug('QA Approved - QC totals updated', { qc: parentId, totals: values });
+            log.debug('QA Approved - QC totals reduced for recheck', { qc: parentId, values: values });
         };
 
         // Approve one QC Detail. Returns 'updated' or 'skipped'; throws on error.
@@ -512,9 +519,7 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
                     qcd: qcdId, toBagging: approvedQty + condQty, toRejection: rejectQty
                 });
 
-                // 3. Parent QC record: approved / conditionally approved / rejected = sum of all its QC Details,
-                //    verified = sum of QC Detail qty, to be verified = QC qty - verified
-                // QC Detail percentages of its own qty
+                // 3. QC Detail percentages of its own qty (the parent QC record is not changed on Approve)
                 const qcdQty = toQty(info[FLD_QCD_QTY]);
                 const percValues = {};
                 percValues[FLD_QCD_APPROVED_PERC] = toPerc(approvedQty, qcdQty);
@@ -527,8 +532,6 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
                     options: { enableSourcing: false, ignoreMandatoryFields: true }
                 });
 
-                const parentId = lkValue(info, FLD_QCD_PARENT);
-                if (parentId) updateQcTotals(parentId);
             } catch (e) {
                 if (btId) {
                     // Stock already moved: keep QA Completed checked so it is never moved twice
@@ -540,6 +543,55 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
                     setFlags(false);
                 } catch (e2) {
                     log.error('QA Approved - could not uncheck the flags on ' + qcdId, e2);
+                }
+                throw e;
+            }
+            return 'updated';
+        };
+
+        // Recheck one QC Detail: tick Recheck, reduce the parent QC's verified by its qty, add the qty
+        // to the parent QC's to be verified and reduce the parent QC's approved / conditionally approved /
+        // rejected by the QC Detail's own. Returns 'updated' or 'skipped'; throws on error.
+        const recheckQcd = (qcdId) => {
+            const info = search.lookupFields({
+                type: QCD_TYPE,
+                id: qcdId,
+                columns: [FLD_RECHECK, FLD_QCD_PARENT, FLD_QCD_QTY, FLD_APPROVED, FLD_COND_APPROVED, FLD_REJECT]
+            });
+
+            // Already sent for recheck: never add its qty twice
+            if (isChecked(info[FLD_RECHECK])) {
+                log.debug('QA Approved - ' + qcdId + ' skipped', 'already Recheck');
+                return 'skipped';
+            }
+
+            const values = {};
+            values[FLD_RECHECK] = true;
+            record.submitFields({
+                type: QCD_TYPE,
+                id: qcdId,
+                values: values,
+                options: { enableSourcing: false, ignoreMandatoryFields: true }
+            });
+
+            try {
+                const parentId = lkValue(info, FLD_QCD_PARENT);
+                if (parentId) {
+                    reduceQcOnRecheck(parentId, toQty(info[FLD_QCD_QTY]), toQty(info[FLD_APPROVED]),
+                        toQty(info[FLD_COND_APPROVED]), toQty(info[FLD_REJECT]));
+                }
+            } catch (e) {
+                // Totals not updated: uncheck Recheck again so the record can be retried
+                try {
+                    values[FLD_RECHECK] = false;
+                    record.submitFields({
+                        type: QCD_TYPE,
+                        id: qcdId,
+                        values: values,
+                        options: { enableSourcing: false, ignoreMandatoryFields: true }
+                    });
+                } catch (e2) {
+                    log.error('QA Approved - could not uncheck Recheck on ' + qcdId, e2);
                 }
                 throw e;
             }
@@ -616,16 +668,12 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/redirect', 'N/runtime', 
                             skipped++;
                         }
                     } else {
-                        // Recheck -> Recheck checked
-                        const values = {};
-                        values[targetField] = true;
-                        record.submitFields({
-                            type: QCD_TYPE,
-                            id: qcdId,
-                            values: values,
-                            options: { enableSourcing: false, ignoreMandatoryFields: true }
-                        });
-                        updated++;
+                        // Recheck + add the qty to the QC's to be verified
+                        if (recheckQcd(qcdId) === 'updated') {
+                            updated++;
+                        } else {
+                            skipped++;
+                        }
                     }
                     log.debug('QA Approved - processed ' + qcdId, action);
                 } catch (e) {

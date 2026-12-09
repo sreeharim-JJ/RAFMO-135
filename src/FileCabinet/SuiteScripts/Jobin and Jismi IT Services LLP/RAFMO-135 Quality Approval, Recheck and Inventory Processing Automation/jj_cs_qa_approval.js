@@ -2,12 +2,34 @@
  * @NApiVersion 2.1
  * @NScriptType ClientScript
  * @NModuleScope SameAccount
+ * 
+ * *********************************************************************************************************************************
  *
- * Client script for the QA Approved Suitelet (jj_sl_qa_detail.js).
- *  - Select All checkbox for the Select column
- *  - Reloads the list when Vendor / PO / IR / Item / Lot No / Verifier changes
- *  - Approve / Recheck button handlers (check a row is selected, confirm, then submit)
- *  - Result alert after the Suitelet redirects back
+ * Rafmoh Bullion NS IN
+ *
+ * RAFMO-135 : QA Suitelet – Quality Approval, Recheck and Inventory Processing Automation
+ *
+ * *********************************************************************************************************************************
+ *
+ * Author : Jobin and Jismi
+ *
+ * Date Created : 7-December-2026
+ *
+ * COPYRIGHT © 2026 Jobin & Jismi IT Services LLP.
+ * All rights reserved. This script is a proprietary product of Jobin & Jismi IT Services LLP and is protected by copyright
+ * law and international treaties. Unauthorized reproduction or distribution of this script, or any portion of it,
+ * may result in severe civil and criminal penalties and will be prosecuted to the maximum extent possible under law.
+ *
+ * Description : Client script for the QA Approved Suitelet. pageInit: reads the result parameters (action, updated, skipped, failed, error)
+ *               from the URL, shows the result alert and removes the parameters so a refresh does not repeat it. fieldChanged:
+ *               reloads the Suitelet with the new value whenever a header filter (Vendor, PO, IR, Item, Lot No, Verifier) changes,
+ *               and ticks or unticks every row when Select All is changed. approveSelected / recheckSelected: check that at
+ *               least one row is ticked, ask for confirmation, then store the action and the ticked row numbers in hidden fields
+ *               and submit the form (the list's own checkbox values are not posted reliably from a custom button).
+ * REVISION HISTORY :
+ *
+ * @version 1.0 RAFMO-135 : 7-December-2026 : Created the initial build by JJ0494
+ * *********************************************************************************************************************************
  */
 define(['N/currentRecord'], (currentRecord) => {
 
